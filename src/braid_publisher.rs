@@ -22,14 +22,15 @@ pub async fn run(sse_url: &str, tx: tokio::sync::mpsc::Sender<BraidMessage>) -> 
         let decoded_message = match serde_json::from_str::<BraidEvent>(&event.data) {
             Ok(data) => data,
             Err(e) => {
-                // eprintln!("Skipping Braid event {e}");
+                // For now just skipping any errors in the stream.
                 continue;
             }
         };
 
+        // Checking backpressuse and timing
         let available_slots = tx.capacity();
         let started = std::time::Instant::now();
-        tx.send(decoded_message.msg).await?;
+        tx.send(decoded_message.msg).await?; // send message
         let send_elapsed = started.elapsed();
 
         if available_slots == 0 {
