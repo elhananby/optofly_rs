@@ -70,7 +70,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_birth_event_parsing() {
+    fn decodes_birth_message() {
         let birth = r#"{"Birth":{"obj_id":42,"frame":10500,"x":0.124,"y":-0.083,"z":0.312,"xvel":0.45,"yvel":-0.12,"zvel":0.03,"n_cameras":4}}"#;
         assert!(matches!(
             serde_json::from_str(birth).unwrap(),
@@ -79,7 +79,7 @@ mod tests {
     }
 
     #[test]
-    fn test_update_event_parsing() {
+    fn decodes_update_message() {
         let update = r#"{"Update":{"obj_id":42,"frame":10501,"x":0.1285,"y":-0.0842,"z":0.3123,"xvel":0.46,"yvel":-0.11,"zvel":0.02,"n_cameras":4}}"#;
         assert!(matches!(
             serde_json::from_str(update).unwrap(),
@@ -88,7 +88,7 @@ mod tests {
     }
 
     #[test]
-    fn test_death_event_parsing() {
+    fn decodes_death_message() {
         let death = r#"{"Death":42}"#;
 
         assert!(matches!(
@@ -98,7 +98,7 @@ mod tests {
     }
 
     #[test]
-    fn test_reject_other_events() {
+    fn rejects_unknown_message_type() {
         let other = r#"{"connected_cameras":["http://127.0.0.1:3440/","http://127.0.0.1:3441/"]}"#;
 
         assert!(

@@ -86,7 +86,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_load_config_toml() {
+    fn loads_trigger_config_from_toml_file() {
         let path = "configs/trigger_config.toml";
 
         let trigger_config = TriggerConfig::from_file(path).unwrap();
@@ -102,7 +102,7 @@ mod tests {
     }
 
     #[test]
-    fn reject_lim_when_min_is_larger_than_max() {
+    fn rejects_heading_cone_above_180_degrees() {
         let data = include_str!("../configs/trigger_config.toml");
         let mut config: TriggerConfig = toml::from_str::<TriggerConfig>(data).unwrap();
         config.validate().expect("baseline config should be valid");
