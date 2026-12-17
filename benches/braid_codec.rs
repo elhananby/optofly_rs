@@ -1,6 +1,6 @@
 use criterion::{Criterion, criterion_group, criterion_main};
 
-use optofly_rs::braid_publisher::sse::BraidMessage;
+use optofly_rs::braid_publisher::BraidMessage;
 
 use std::hint::black_box;
 

@@ -1,17 +1,20 @@
-use anyhow::Result;
-use braid_publisher::sse::BraidMessage;
-use optofly_rs::braid_publisher;
+mod config;
+mod trigger_handler;
+
+use optofly_rs::braid_publisher::{self, BraidMessage};
+use tokio::sync::mpsc;
+
+use config::TriggerConfig;
+use trigger_handler::TriggerHandler;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
-    println!("Publisher starting");
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<BraidMessage>(64);
+    let trigger_config = TriggerConfig::from_file("configs/trigger_config.toml")?;
+    let handler = TriggerHandler::new(trigger_config);
+    let (tx, rx) = mpsc::channel::<BraidMessage>(64);
 
-    let receiver = tokio::spawn(async move {
-        while let Some(message) = rx.recv().await {
-            continue;
-        }
-    });
+    println!("Publisher starting");
+    let receiver = tokio::spawn(handler.run(rx));
 
     braid_publisher::run("http://127.0.0.1:8397/events", tx).await?;
     receiver.await?;
