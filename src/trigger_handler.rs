@@ -1,12 +1,55 @@
-use std::{collections::HashMap, time::Instant};
+use std::{collections::HashMap, ops::Div, time::Instant};
 
 use crate::config::TriggerConfig;
 use optofly_rs::braid_publisher::{BraidMessage, TrackingSample};
+use std::collections::VecDeque;
 use tokio::sync::mpsc;
+
+struct VelocityHistory {
+    max_samples: usize,
+    samples: VecDeque<(f32, f32)>,
+}
+
+impl Default for VelocityHistory {
+    fn default() -> Self {
+        Self::new(10)
+    }
+}
+
+impl VelocityHistory {
+    fn new(n: usize) -> Self {
+        assert!(n > 0, "velocity history must hold at least one sample.");
+        Self {
+            max_samples: n,
+            samples: VecDeque::with_capacity(n),
+        }
+    }
+
+    fn record(&mut self, xvel: f32, yvel: f32) {
+        if self.samples.len() >= self.max_samples {
+            self.samples.pop_front();
+        }
+        self.samples.push_back((xvel, yvel));
+    }
+
+    fn mean_speed(&self) -> Option<f32> {
+        if self.samples.len() < self.max_samples {
+            return None;
+        }
+
+        let total_speed = self
+            .samples
+            .iter()
+            .map(|&(xvel, yvel)| xvel.hypot(yvel))
+            .sum::<f32>();
+        Some(total_speed / self.samples.len() as f32)
+    }
+}
 
 struct TrackedObject {
     first_seen: Instant,
     was_inside: bool,
+    velocity_history: VelocityHistory,
 }
 
 type TrackedObjects = HashMap<u32, TrackedObject>;
@@ -58,11 +101,19 @@ impl TriggerHandler {
         difference_deg.abs() <= self.config.heading_cone_deg
     }
 
+    fn is_speed_in_range(&self, mean_speed: f32) -> bool {
+        let (min_speed, max_speed) = self.config.velocity_lim;
+        (min_speed..=max_speed).contains(&mean_speed)
+    }
+
     fn handle_birth(&mut self, sample: &TrackingSample) {
-        let object = TrackedObject {
+        let mut object = TrackedObject {
             first_seen: Instant::now(),
-            was_inside: self.is_inside_zone(&sample),
+            was_inside: self.is_inside_zone(sample),
+            velocity_history: VelocityHistory::default(),
         };
+
+        object.velocity_history.record(sample.xvel, sample.yvel);
         self.tracked.insert(sample.obj_id, object);
     }
 
@@ -73,6 +124,9 @@ impl TriggerHandler {
             self.handle_birth(sample);
             return false;
         };
+
+        // Add velocity history
+        object.velocity_history.record(sample.xvel, sample.yvel);
 
         // Check if object was previously not in the zone but now is
         let just_entered = !object.was_inside && is_inside;
@@ -100,10 +154,11 @@ impl TriggerHandler {
         }
 
         // Check if the fly has enough speed
-        let speed = sample.xvel.hypot(sample.yvel);
-        let (min_speed, max_speed) = self.config.velocity_lim;
-        let velocity_in_range = (min_speed..=max_speed).contains(&speed);
-        if !velocity_in_range {
+        let Some(mean_speed) = object.velocity_history.mean_speed() else {
+            return false;
+        };
+
+        if !self.is_speed_in_range(mean_speed) {
             return false;
         }
 
