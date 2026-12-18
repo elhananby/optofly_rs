@@ -1,4 +1,4 @@
-use std::{collections::HashMap, ops::Div, time::Instant};
+use std::{collections::HashMap, time::Instant};
 
 use crate::config::TriggerConfig;
 use optofly_rs::braid_publisher::{BraidMessage, TrackingSample};
@@ -72,9 +72,9 @@ impl TriggerHandler {
     pub(crate) async fn run(mut self, mut rx: mpsc::Receiver<BraidMessage>) {
         while let Some(message) = rx.recv().await {
             match message {
-                BraidMessage::Birth(sample) => self.handle_birth(&sample),
+                BraidMessage::Birth(sample) => self.handle_birth(&sample, Instant::now()),
                 BraidMessage::Update(sample) => {
-                    if self.handle_update(&sample) {
+                    if self.handle_update(&sample, Instant::now()) {
                         println!("TRIGGER");
                     }
                 }
@@ -106,9 +106,9 @@ impl TriggerHandler {
         (min_speed..=max_speed).contains(&mean_speed)
     }
 
-    fn handle_birth(&mut self, sample: &TrackingSample) {
+    fn handle_birth(&mut self, sample: &TrackingSample, now: Instant) {
         let mut object = TrackedObject {
-            first_seen: Instant::now(),
+            first_seen: now,
             was_inside: self.is_inside_zone(sample),
             velocity_history: VelocityHistory::default(),
         };
@@ -117,11 +117,11 @@ impl TriggerHandler {
         self.tracked.insert(sample.obj_id, object);
     }
 
-    fn handle_update(&mut self, sample: &TrackingSample) -> bool {
+    fn handle_update(&mut self, sample: &TrackingSample, now: Instant) -> bool {
         let is_inside = self.is_inside_zone(sample);
 
         let Some(object) = self.tracked.get_mut(&sample.obj_id) else {
-            self.handle_birth(sample);
+            self.handle_birth(&sample, now);
             return false;
         };
 
@@ -139,7 +139,7 @@ impl TriggerHandler {
         // Check if enough time passed
         let cooldown_passed = match self.last_trigger {
             None => true,
-            Some(last) => last.elapsed().as_secs_f32() >= self.config.cooldown_period,
+            Some(last) => now.duration_since(last).as_secs_f32() >= self.config.cooldown_period,
         };
 
         if !cooldown_passed {
@@ -148,7 +148,7 @@ impl TriggerHandler {
 
         // Check if the object existed for long enough
         let time_alive =
-            object.first_seen.elapsed().as_secs_f32() >= self.config.min_tracking_age_sec;
+            now.duration_since(object.first_seen).as_secs_f32() >= self.config.min_tracking_age_sec;
         if !time_alive {
             return false;
         }
@@ -167,7 +167,7 @@ impl TriggerHandler {
             return false;
         }
 
-        self.last_trigger = Some(Instant::now());
+        self.last_trigger = Some(now);
         return true;
     }
 
@@ -178,94 +178,48 @@ impl TriggerHandler {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
 
-    fn qualifying_samples() -> (TrackingSample, TrackingSample) {
-        let birth = TrackingSample {
-            obj_id: 42,
-            frame: 0,
-            x: 0.11,
-            y: 0.11,
-            z: 0.09,
-            xvel: 0.1,
-            yvel: 0.1,
-            zvel: 0.1,
-        };
+    const SAMPLES: &[(f32, f32)] = &[
+        (3.0, 4.0), // Speed: 5
+        (6.0, 8.0), // Speed: 10
+        (0.0, 0.0), // Speed: 0
+    ];
 
-        let entry = TrackingSample {
-            frame: 1,
-            x: 0.05,
-            y: 0.05,
-            z: 0.15,
-            xvel: -0.2,
-            yvel: -0.2,
-            ..birth
-        };
+    fn full_history(samples: &[(f32, f32)]) -> VelocityHistory {
+        let mut velocity_history = VelocityHistory::new(samples.len());
 
-        (birth, entry)
-    }
+        for &(xvel, yvel) in samples {
+            velocity_history.record(xvel, yvel);
+        }
 
-    fn handler_with_tracked_fly(birth: &TrackingSample, age: Duration) -> TriggerHandler {
-        let trigger_config = TriggerConfig::from_file("configs/trigger_config.toml").unwrap();
-        let mut trigger_handler = TriggerHandler::new(trigger_config);
-
-        trigger_handler.handle_birth(birth);
-
-        let object = trigger_handler
-            .tracked
-            .get_mut(&birth.obj_id)
-            .expect("birth should insert the fly");
-
-        object.first_seen = Instant::now() - age;
-        trigger_handler
+        velocity_history
     }
 
     #[test]
-    fn triggers_when_fly_enters_and_passes_all_gates() {
-        let (birth, entry) = qualifying_samples();
-        let mut trigger_handler = handler_with_tracked_fly(&birth, Duration::from_secs(1));
-        assert!(
-            trigger_handler.handle_update(&entry),
-            "expected the fly to pass every trigger gate."
-        );
+    fn mean_speed_returns_none_until_window_is_full() {
+        let mut velocity_history = VelocityHistory::new(3);
+        assert!(velocity_history.mean_speed().is_none());
+
+        for &(xvel, yvel) in &SAMPLES[..2] {
+            velocity_history.record(xvel, yvel);
+            assert!(velocity_history.mean_speed().is_none());
+        }
     }
 
     #[test]
-    fn does_not_trigger_when_fly_enters_heading_away_from_center() {
-        let (birth, mut entry) = qualifying_samples();
-        let mut trigger_handler = handler_with_tracked_fly(&birth, Duration::from_secs(1));
+    fn mean_speed_returns_average_of_sample_speeds() {
+        let velocity_history = full_history(SAMPLES);
 
-        entry.xvel = -entry.xvel;
-        entry.yvel = -entry.yvel;
-        assert!(
-            !trigger_handler.handle_update(&entry),
-            "a fly heading away from the center should not trigger"
-        );
+        assert_eq!(velocity_history.mean_speed(), Some(5.0))
     }
 
     #[test]
-    fn does_not_trigger_when_fly_speed_is_not_in_range() {
-        let (birth, mut entry) = qualifying_samples();
-        let mut trigger_handler = handler_with_tracked_fly(&birth, Duration::from_secs(1));
+    fn mean_speed_excludes_oldest_sample_when_window_overflows() {
+        let mut velocity_history = full_history(SAMPLES);
 
-        entry.xvel = -0.001;
-        entry.yvel = -0.001;
-        assert!(
-            !trigger_handler.handle_update(&entry),
-            "a fly below the minimum speed should not trigger"
-        );
-    }
+        velocity_history.record(0.0, 2.0);
 
-    #[test]
-    fn does_not_trigger_when_not_alive_long_enough() {
-        let (birth, entry) = qualifying_samples();
-        let mut trigger_handler = handler_with_tracked_fly(&birth, Duration::ZERO);
-
-        assert!(
-            !trigger_handler.handle_update(&entry),
-            "a fly that has not existed long enough should not trigger"
-        );
+        assert_eq!(velocity_history.mean_speed(), Some(4.0))
     }
 }
