@@ -1,0 +1,4 @@
+color = "red"
+intensity = 128 # absolute pwm
+duration = 300 # ms
+frequency = 0 # Hz, where 0 = constant

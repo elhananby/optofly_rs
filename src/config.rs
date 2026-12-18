@@ -5,6 +5,50 @@ use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct OptoTriggerConfig {
+    pub(crate) color: String,
+    pub(crate) intensity: u8,
+    pub(crate) duration: u16,
+    pub(crate) frequency: u16,
+}
+
+impl OptoTriggerConfig {
+    pub fn from_file(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        let contents = fs::read_to_string(path)
+            .with_context(|| format!("failed to read config file {}", path.display()))?;
+
+        let config: Self = toml::from_str(&contents)
+            .with_context(|| format!("failed to parse TOML in {}", path.display()))?;
+
+        config
+            .validate()
+            .with_context(|| format!("invalid config in {}", path.display()))?;
+
+        Ok(config)
+    }
+
+    fn validate(&self) -> Result<()> {
+        // Verify color is valid
+        ensure!(
+            self.color == "red",
+            "Currently only red color LED is supported, got {}",
+            self.color
+        );
+
+        // Verify duration is within reasonable limits (to avoid overheating the LEDs)
+        ensure!(
+            self.duration < 10_000 && self.duration > 0,
+            "duration must be between 0 and 10_000ms, got {}ms",
+            self.duration,
+        );
+
+        Ok(())
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct TriggerConfig {
     pub(crate) x_lim: (f32, f32),
     pub(crate) y_lim: (f32, f32),

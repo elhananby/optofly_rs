@@ -178,6 +178,8 @@ impl TriggerHandler {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     const SAMPLES: &[(f32, f32)] = &[
@@ -221,5 +223,132 @@ mod tests {
         velocity_history.record(0.0, 2.0);
 
         assert_eq!(velocity_history.mean_speed(), Some(4.0))
+    }
+
+    const TEST_CONFIG: TriggerConfig = TriggerConfig {
+        x_lim: (-0.1, 0.1),
+        y_lim: (-0.1, 0.1),
+        z_lim: (0.1, 0.2),
+        velocity_lim: (0.1, 1.0),
+        heading_cone_deg: 30.0,
+        min_tracking_age_sec: 1.0,
+        cooldown_period: 10.0,
+        scale: 1.0,
+    };
+
+    const OUTSIDE_SAMPLE: TrackingSample = TrackingSample {
+        obj_id: 0,
+        frame: 0,
+        x: 0.2,
+        y: 0.0,
+        z: 0.15,
+        xvel: -0.3,
+        yvel: 0.0,
+        zvel: 0.0,
+    };
+
+    fn handler_with_approaching_fly(obj_id: u32) -> (TriggerHandler, Instant, TrackingSample) {
+        let mut handler = TriggerHandler::new(TEST_CONFIG);
+        let mut sample = OUTSIDE_SAMPLE;
+        sample.obj_id = obj_id;
+
+        let mut now = Instant::now();
+        handler.handle_birth(&sample, now);
+        for _ in 0..8 {
+            now += Duration::from_secs(1);
+            sample.frame += 1;
+            assert!(!handler.handle_update(&sample, now));
+        }
+
+        (handler, now, sample)
+    }
+
+    fn add_approaching_fly(
+        handler: &mut TriggerHandler,
+        obj_id: u32,
+        start: Instant,
+    ) -> (Instant, TrackingSample) {
+        let mut sample = OUTSIDE_SAMPLE;
+        let mut now = start;
+        sample.obj_id = obj_id;
+        handler.handle_birth(&sample, now);
+        for _ in 0..8 {
+            now += Duration::from_secs(1);
+            sample.frame += 1;
+            assert!(!handler.handle_update(&sample, now));
+        }
+
+        (now, sample)
+    }
+
+    #[test]
+    fn triggers_when_fly_enters_zone_and_satisfies_all_conditions() {
+        // Arrange
+        let (mut handler, mut now, mut sample) = handler_with_approaching_fly(0);
+
+        // Act
+        now += Duration::from_secs(1);
+        sample.frame += 1;
+        sample.x = 0.05;
+        let triggered = handler.handle_update(&sample, now);
+
+        // Assert
+        assert!(triggered);
+    }
+
+    #[test]
+    fn does_not_retrigger_while_fly_remains_inside_zone() {
+        // Arrange
+        let (mut handler, mut now, mut sample) = handler_with_approaching_fly(0);
+
+        // Act
+        now += Duration::from_secs(1);
+        sample.frame += 1;
+        sample.x = 0.05;
+        assert!(handler.handle_update(&sample, now));
+
+        now += Duration::from_secs(11);
+        sample.frame += 1;
+        let triggered = handler.handle_update(&sample, now);
+        assert!(!triggered);
+    }
+
+    #[test]
+    fn does_not_trigger_when_heading_becomes_valid_after_entry() {
+        // Arrange
+        let (mut handler, mut now, mut sample) = handler_with_approaching_fly(0);
+
+        // Act
+        now += Duration::from_secs(1);
+        sample.frame += 1;
+        sample.x = 0.05;
+        sample.xvel = 0.3;
+        assert!(!handler.handle_update(&sample, now));
+
+        now += Duration::from_secs(1);
+        sample.frame += 1;
+        // sample.x = 0.03;
+        sample.xvel = -0.3;
+        assert!(!handler.handle_update(&sample, now));
+    }
+
+    #[test]
+    fn does_not_trigger_when_another_fly_enters_during_cooldown() {
+        let mut handler = TriggerHandler::new(TEST_CONFIG);
+
+        let start = Instant::now();
+        let (mut time_a, mut fly_a) = add_approaching_fly(&mut handler, 0, start);
+        let (mut time_b, mut fly_b) = add_approaching_fly(&mut handler, 1, start);
+
+        // Act
+        time_a += Duration::from_secs(1);
+        fly_a.frame += 1;
+        fly_a.x = 0.05;
+        assert!(handler.handle_update(&fly_a, time_a));
+
+        time_b += Duration::from_secs(2);
+        fly_b.frame += 1;
+        fly_b.x = 0.05;
+        assert!(!handler.handle_update(&fly_b, time_b));
     }
 }
